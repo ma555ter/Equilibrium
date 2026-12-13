@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this software in your research or work, please cite it as below."
+title: "Equilibrium (3D Scales)"
+abstract: "A 3D rigid-body mechanics and balance simulator modeling a three-dimensional gimbal-mounted scale system, torque vectors, center-of-mass shifts, damped harmonic oscillations, and static/dynamic equilibrium states."
+authors:
+  - family-names: "Loginov"
+    given-names: "Sergey"
+version: "0.1.0"
+date-released: "2026-12-13"
+license: "MIT"
+url: "https://github.com"
+keywords:
+  - physics-simulation
+  - rigid-body-mechanics
+  - equilibrium
+  - 3d-scales
+  - harmonic-oscillations
