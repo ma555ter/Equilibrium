@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Equilibrium 3D — Interactive Balance Simulator</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+      overflow: hidden;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    #ui {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      width: 310px;
+      background: rgba(22, 27, 34, 0.92);
+      border: 1px solid #30363d;
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.6);
+    }
+    h1 { font-size: 18px; margin-bottom: 4px; color: #58a6ff; }
+    .subtitle { font-size: 12px; color: #8b949e; margin-bottom: 14px; }
+    .control { margin-bottom: 12px; }
+    .control label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 4px;
+    }
+    input[type="range"] { width: 100%; accent-color: #58a6ff; cursor: pointer; }
+    .buttons { display: flex; gap: 8px; margin-top: 12px; }
+    button {
+      flex: 1;
+      padding: 8px;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      background: #21262d;
+      color: #e6edf3;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { background: #30363d; }
+    button.primary { background: #238636; border-color: #2ea043; font-weight: 600; }
+    #telemetry {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid #30363d;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+    .status-eq { color: #3fb950; font-weight: bold; }
+    .status-dyn { color: #d29922; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <div id="ui">
+    <h1>Equilibrium 3D</h1>
+    <div class="subtitle">Тяни мышкой — вращать 3D • Колесо — зум</div>
+
+    <div class="control">
+      <label><span>Масса левой чаши (m₁):</span> <span id="val-m1">1.25 кг</span></label>
+      <input type="range" id="m1" min="0.2" max="3.0" step="0.05" value="1.25" />
+    </div>
+
+    <div class="control">
+      <label><span>Масса правой чаши (m₂):</span> <span id="val-m2">1.20 кг</span></label>
+      <input type="range" id="m2" min="0.2" max="3.0" step="0.05" value="1.20" />
+    </div>
+
+    <div class="control">
+      <label><span>Смещение по Z (асимметрия):</span> <span id="val-z">0.15 м</span></label>
+      <input type="range" id="zoff" min="-0.5" max="0.5" step="0.05" value="0.15" />
+    </div>
+
+    <div class="control">
+      <label><span>Демпфирование (γ):</span> <span id="val-damp">1.80</span></label>
+      <input type="range" id="damp" min="0.1" max="5.0" step="0.1" value="1.8" />
+    </div>
+
+    <div class="buttons">
+      <button class="primary" id="btn-impulse">Толкнуть 3D</button>
+      <button id="btn-balance">Уравнять</button>
+      <button id="btn-reset">Сброс</button>
+    </div>
+
+    <div id="telemetry">
+      <div>Roll (Z): <span id="t-roll">0.00°</span></div>
+      <div>Pitch (X): <span id="t-pitch">0.00°</span></div>
+      <div>|τ| Момент: <span id="t-torque">0.000 Н·м</span></div>
+      <div>Статус: <span id="t-status" class="status-dyn">СТАБИЛИЗАЦИЯ...</span></div>
+    </div>
+  </div>
+  <script>
+    const canvas = document.getElementById('scene');
+    const ctx = canvas.getContext('2d');
+
+    function resize() {
+      canvas.width = window.innerWidth * devicePixelRatio;
+      canvas.height = window.innerHeight * devicePixelRatio;
+      ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Камера 3D
+    let camYaw = 0.55, camPitch = 0.35, camZoom = 260;
+    let dragging = false, lastX = 0, lastY = 0;
+
+    canvas.addEventListener('mousedown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+    window.addEventListener('mouseup', () => dragging = false);
+    window.addEventListener('mousemove', e => {
+      if (!dragging) return;
+      camYaw -= (e.clientX - lastX) * 0.008;
+      camPitch = Math.max(-1.2, Math.min(1.2, camPitch + (e.clientY - lastY) * 0.008));
+      lastX = e.clientX; lastY = e.clientY;
+    });
+    canvas.addEventListener('wheel', e => {
+      camZoom = Math.max(120, Math.min(500, camZoom - e.deltaY * 0.2));
+    });
+
+    // 3D проекция точки (x, y, z) на экран
+    function project(x, y, z) {
+      const cy = Math.cos(camYaw), sy = Math.sin(camYaw);
+      const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
+
+      const x1 = x * cy - z * sy;
+      const z1 = x * sy + z * cy;
+      const y2 = y * cp - z1 * sp;
+      const z2 = y * sp + z1 * cp;
+
+      const scale = camZoom / (3.8 + z2);
+      return {
+        x: window.innerWidth / 2 + x1 * scale,
+        y: window.innerHeight / 2 - y2 * scale + 40,
+        scale: scale
+      };
+    }
+
+    // Физика
+    let m1 = 1.25, m2 = 1.20, zOff = 0.15, damping = 1.8;
+    const L = 1.1, I = 2.5, g = 9.81;
+    let roll = 0.25, pitch = -0.15, wRoll = 0, wPitch = 0;
+    const trail = [];
+
+    const elM1 = document.getElementById('m1');
+    const elM2 = document.getElementById('m2');
+    const elZ = document.getElementById('zoff');
+    const elDamp = document.getElementById('damp');
+
+    function syncUI() {
+      m1 = parseFloat(elM1.value);
+      m2 = parseFloat(elM2.value);
+      zOff = parseFloat(elZ.value);
+      damping = parseFloat(elDamp.value);
+      document.getElementById('val-m1').textContent = m1.toFixed(2) + ' кг';
+      document.getElementById('val-m2').textContent = m2.toFixed(2) + ' кг';
+      document.getElementById('val-z').textContent = zOff.toFixed(2) + ' м';
+      document.getElementById('val-damp').textContent = damping.toFixed(2);
+    }
+    [elM1, elM2, elZ, elDamp].forEach(el => el.addEventListener('input', syncUI));
+
+    document.getElementById('btn-impulse').onclick = () => {
+      wRoll += (Math.random() - 0.5) * 2.5;
+      wPitch += (Math.random() - 0.5) * 2.5;
+    };
+    document.getElementById('btn-balance').onclick = () => {
+      elM2.value = elM1.value; elZ.value = 0; syncUI();
+    };
+    document.getElementById('btn-reset').onclick = () => {
+      elM1.value = 1.25; elM2.value = 1.20; elZ.value = 0.15; elDamp.value = 1.8;
+      roll = 0.25; pitch = -0.15; wRoll = 0; wPitch = 0; trail.length = 0; syncUI();
+    };
+    syncUI();
+
+    function line3D(a, b, color, width) {
+      const p1 = project(a.x, a.y, a.z);
+      const p2 = project(b.x, b.y, b.z);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
+
+    function rotateBeam(x, y, z) {
+      const cr = Math.cos(roll), sr = Math.sin(roll);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const x1 = x * cr - y * sr;
+      const y1 = x * sr + y * cr;
+      return { x: x1, y: y1 * cp - z * sp + 0.8, z: y1 * sp + z * cp };
+    }
+
+    function drawPan(anchor, mass, color) {
+      const bottom = { x: anchor.x, y: anchor.y - 0.35, z: anchor.z };
+      line3D(anchor, bottom, '#8b949e', 2);
+      const p = project(bottom.x, bottom.y, bottom.z);
+      const r = 16 * (p.scale / 70);
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, r * 1.4, r * 0.6, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#30363d';
+      ctx.fill();
+      ctx.strokeStyle = '#8b949e';
+      ctx.stroke();
+
+      const wR = r * (0.5 + mass * 0.35);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - wR * 0.5, wR, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+
+    const dt = 0.016;
+    function loop() {
+      requestAnimationFrame(loop);
+
+      const r1x = -L * Math.cos(roll), r1z = zOff * Math.cos(pitch);
+      const r2x =  L * Math.cos(roll), r2z = -zOff * 0.65 * Math.cos(pitch);
+
+      const tauZ = -(r1x * (-m1 * g) + r2x * (-m2 * g)) - 4.5 * Math.sin(roll) - damping * wRoll;
+      const tauX =  (r1z * (-m1 * g) + r2z * (-m2 * g)) - 3.2 * Math.sin(pitch) - damping * wPitch;
+
+      wRoll += (tauZ / I) * dt;
+      wPitch += (tauX / I) * dt;
+      roll += wRoll * dt;
+      pitch += wPitch * dt;
+
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+      // Сетка пола
+      for (let i = -2; i <= 2; i += 0.5) {
+        line3D({ x: i, y: -0.4, z: -2 }, { x: i, y: -0.4, z: 2 }, '#161b22', 1);
+        line3D({ x: -2, y: -0.4, z: i }, { x: 2, y: -0.4, z: i }, '#161b22', 1);
+      }
+
+      // Стойка и опора
+      line3D({ x: -0.4, y: -0.4, z: 0 }, { x: 0.4, y: -0.4, z: 0 }, '#484f58', 6);
+      line3D({ x: 0, y: -0.4, z: 0 }, { x: 0, y: 0.8, z: 0 }, '#484f58', 5);
+
+      // Коромысло и поперечина
+      const leftEnd = rotateBeam(-L, 0, zOff);
+      const rightEnd = rotateBeam(L, 0, -zOff * 0.65);
+      const center = { x: 0, y: 0.8, z: 0 };
+
+      trail.push(rightEnd);
+      if (trail.length > 120) trail.shift();
+      for (let i = 1; i < trail.length; i++) {
+        line3D(trail[i - 1], trail[i], 'rgba(88, 166, 255, 0.45)', 2);
+      }
+
+      line3D(leftEnd, center, '#c9d1d9', 5);
+      line3D(center, rightEnd, '#c9d1d9', 5);
+
+      // Шарнир
+      const pc = project(0, 0.8, 0);
+      ctx.beginPath();
+      ctx.arc(pc.x, pc.y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#58a6ff';
+      ctx.fill();
+
+      drawPan(leftEnd, m1, '#f85149');
+      drawPan(rightEnd, m2, '#3fb950');
+
+      const tauNorm = Math.hypot(tauX, tauZ);
+      document.getElementById('t-roll').textContent = (roll * 180 / Math.PI).toFixed(2) + '°';
+      document.getElementById('t-pitch').textContent = (pitch * 180 / Math.PI).toFixed(2) + '°';
+      document.getElementById('t-torque').textContent = tauNorm.toFixed(3) + ' Н·м';
+
+      const st = document.getElementById('t-status');
+      if (tauNorm < 0.02 && Math.hypot(wRoll, wPitch) < 0.01) {
+        st.textContent = 'РАВНОВЕСИЕ (EQUILIBRIUM)';
+        st.className = 'status-eq';
+      } else {
+        st.textContent = 'КОЛЕБАНИЯ / СТАБИЛИЗАЦИЯ';
+        st.className = 'status-dyn';
+      }
+    }
+    loop();
+  </script>
+</body>
+</html>
